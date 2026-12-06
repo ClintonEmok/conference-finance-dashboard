@@ -354,6 +354,11 @@ export async function POST(request: Request) {
       expiryDays:
         typeof body.expiryDays === "number" ? body.expiryDays : undefined,
       purpose: parsedPurpose ?? "payment",
+      donationLocationLabel:
+        parsedPurpose === "donation" &&
+        typeof body.donationLocationLabel === "string"
+          ? body.donationLocationLabel
+          : undefined,
     })
 
     const quotaAfter = result.created

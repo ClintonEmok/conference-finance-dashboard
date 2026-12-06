@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useState } from "react"
+import { useMutation } from "convex/react"
 import { QRCodeSVG } from "qrcode.react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -23,6 +24,8 @@ import {
 } from "@/components/ui/table"
 import { formatMoney } from "@/lib/format"
 import { maskPaymentPayer } from "@/lib/utils/privacy"
+import { api } from "@/lib/convex/api"
+import type { Id } from "@/convex/_generated/dataModel"
 
 type Event = {
   eventId: string
@@ -51,6 +54,7 @@ type TikkieLink = {
   expiryDate?: number
   _creationTime?: number
   purpose?: "payment" | "donation"
+  donationLocationLabel?: string
 }
 
 type EventData = {
@@ -128,7 +132,7 @@ export function EventTikkieSection({
     useState<string>(events[0]?.eventId ?? "")
   const selectedEventId = propSelectedEventId ?? internalSelectedEventId
   const setSelectedEventId = propSelectedEventId
-    ? () => { }
+    ? () => {}
     : setInternalSelectedEventId
   const [eventData, setEventData] = useState<EventData | null>(null)
   const [isLoading, setIsLoading] = useState(false)
@@ -146,6 +150,21 @@ export function EventTikkieSection({
   const [failedCopyLinkId, setFailedCopyLinkId] = useState<string | null>(null)
   const [createPurpose, setCreatePurpose] = useState<"payment" | "donation">(
     "payment"
+  )
+  const [createDonationLocationLabel, setCreateDonationLocationLabel] =
+    useState("")
+  const [editingDonationLinkId, setEditingDonationLinkId] = useState<
+    string | null
+  >(null)
+  const [donationLocationDraft, setDonationLocationDraft] = useState("")
+  const [isSavingDonationLocation, setIsSavingDonationLocation] =
+    useState(false)
+  const [pendingDonationLocationChange, setPendingDonationLocationChange] =
+    useState<{ link: TikkieLink; label: string; paymentCount: number } | null>(
+      null
+    )
+  const setDonationLocationLabel = useMutation(
+    api.tikkie.setDonationLocationLabel
   )
 
   useEffect(() => {
@@ -197,6 +216,7 @@ export function EventTikkieSection({
     setCreateExpiryDate("")
     setCreateAmountError(null)
     setCreatePurpose("payment")
+    setCreateDonationLocationLabel("")
   }
 
   function openCreateModal(purpose: "payment" | "donation") {
@@ -264,6 +284,10 @@ export function EventTikkieSection({
           amountEuro: params.amountEuro,
           description: params.description.trim() || undefined,
           expiryDate: params.expiryDate,
+          donationLocationLabel:
+            params.purpose === "donation"
+              ? createDonationLocationLabel.trim() || undefined
+              : undefined,
         }),
       })
       if (!res.ok) {
@@ -279,6 +303,60 @@ export function EventTikkieSection({
     } finally {
       setIsCreatingLink(false)
     }
+  }
+
+  function beginDonationLocationEdit(link: TikkieLink) {
+    setEditingDonationLinkId(link._id)
+    setDonationLocationDraft(link.donationLocationLabel ?? "")
+  }
+
+  async function persistDonationLocation(link: TikkieLink, nextLabel: string) {
+    const currentLabel = link.donationLocationLabel ?? ""
+    if (nextLabel === currentLabel) {
+      setEditingDonationLinkId(null)
+      return
+    }
+
+    setIsSavingDonationLocation(true)
+    setActionError(null)
+    try {
+      await setDonationLocationLabel({
+        linkId: link._id as Id<"tikkiePaymentLinks">,
+        label: nextLabel || undefined,
+      })
+      await fetchData(selectedEventId)
+      setEditingDonationLinkId(null)
+      setPendingDonationLocationChange(null)
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : "Failed to update donation location"
+      )
+    } finally {
+      setIsSavingDonationLocation(false)
+    }
+  }
+
+  function saveDonationLocation(link: TikkieLink) {
+    const nextLabel = donationLocationDraft.trim()
+    const linkPayments = (eventData?.donationPayments ?? []).filter(
+      (payment) => payment.paymentLinkId === link._id
+    )
+
+    if (
+      linkPayments.length > 0 &&
+      nextLabel !== (link.donationLocationLabel ?? "")
+    ) {
+      setPendingDonationLocationChange({
+        link,
+        label: nextLabel,
+        paymentCount: linkPayments.length,
+      })
+      return
+    }
+
+    void persistDonationLocation(link, nextLabel)
   }
 
   async function handleCreateModalSubmit() {
@@ -637,6 +715,72 @@ export function EventTikkieSection({
                                 level="H"
                               />
                             </div>
+                            <div className="min-w-64 flex-1 rounded-lg border border-border/70 bg-muted/20 p-3">
+                              <div className="flex items-start justify-between gap-3">
+                                <div>
+                                  <p className="text-xs font-semibold tracking-[0.16em] text-muted-foreground uppercase">
+                                    Donation location
+                                  </p>
+                                  <p className="mt-1 text-sm font-medium text-foreground">
+                                    {link.donationLocationLabel ?? "General"}
+                                  </p>
+                                </div>
+                                {!readOnly &&
+                                  editingDonationLinkId !== link._id && (
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      onClick={() =>
+                                        beginDonationLocationEdit(link)
+                                      }
+                                    >
+                                      Edit
+                                    </Button>
+                                  )}
+                              </div>
+                              {editingDonationLinkId === link._id && (
+                                <div className="mt-3 space-y-2">
+                                  <Input
+                                    aria-label="Donation location label"
+                                    placeholder="e.g. Amsterdam"
+                                    value={donationLocationDraft}
+                                    onChange={(event) =>
+                                      setDonationLocationDraft(
+                                        event.target.value
+                                      )
+                                    }
+                                    disabled={isSavingDonationLocation}
+                                  />
+                                  <p className="text-xs text-muted-foreground">
+                                    Leave blank to classify this link as
+                                    General.
+                                  </p>
+                                  <div className="flex flex-wrap gap-2">
+                                    <Button
+                                      size="sm"
+                                      onClick={() =>
+                                        void saveDonationLocation(link)
+                                      }
+                                      disabled={isSavingDonationLocation}
+                                    >
+                                      {isSavingDonationLocation
+                                        ? "Saving..."
+                                        : "Save location"}
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      onClick={() =>
+                                        setEditingDonationLinkId(null)
+                                      }
+                                      disabled={isSavingDonationLocation}
+                                    >
+                                      Cancel
+                                    </Button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
                             <div className="grid flex-1 gap-2 text-sm text-muted-foreground md:grid-cols-2">
                               <p>
                                 Requested amount:{" "}
@@ -695,10 +839,11 @@ export function EventTikkieSection({
 
           {quota && (
             <div
-              className={`rounded-md border px-3 py-2 text-sm ${isQuotaExceeded
-                ? "border-amber-300 bg-amber-50 text-amber-900"
-                : "border-border bg-muted/40 text-muted-foreground"
-                }`}
+              className={`rounded-md border px-3 py-2 text-sm ${
+                isQuotaExceeded
+                  ? "border-amber-300 bg-amber-50 text-amber-900"
+                  : "border-border bg-muted/40 text-muted-foreground"
+              }`}
             >
               <p>
                 Monthly Tikkie quota: <strong>{quota.used}</strong>/
@@ -754,6 +899,30 @@ export function EventTikkieSection({
             />
           </div>
 
+          {createPurpose === "donation" && (
+            <div>
+              <label
+                htmlFor="create-tikkie-donation-location"
+                className="mb-2 block text-sm font-medium"
+              >
+                Donation location (optional)
+              </label>
+              <Input
+                id="create-tikkie-donation-location"
+                type="text"
+                placeholder="e.g. Amsterdam"
+                value={createDonationLocationLabel}
+                onChange={(event) =>
+                  setCreateDonationLocationLabel(event.target.value)
+                }
+                disabled={isCreatingLink}
+              />
+              <p className="mt-1 text-xs text-muted-foreground">
+                You can add or change this after the link is created.
+              </p>
+            </div>
+          )}
+
           <div>
             <label
               htmlFor="create-tikkie-expiry"
@@ -792,6 +961,55 @@ export function EventTikkieSection({
                 : isQuotaExceeded
                   ? "Quota reached"
                   : "Create link"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={pendingDonationLocationChange !== null}
+        onOpenChange={(open) => {
+          if (!open && !isSavingDonationLocation) {
+            setPendingDonationLocationChange(null)
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Change donation location?</DialogTitle>
+            <DialogDescription>
+              This will reclassify {pendingDonationLocationChange?.paymentCount}{" "}
+              existing donation payment
+              {pendingDonationLocationChange?.paymentCount === 1
+                ? ""
+                : "s"}{" "}
+              under the new location.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            Historical totals will follow the link&apos;s new location. This
+            does not change the payment amount or provider record.
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setPendingDonationLocationChange(null)}
+              disabled={isSavingDonationLocation}
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={() => {
+                if (pendingDonationLocationChange) {
+                  void persistDonationLocation(
+                    pendingDonationLocationChange.link,
+                    pendingDonationLocationChange.label
+                  )
+                }
+              }}
+              disabled={isSavingDonationLocation}
+            >
+              {isSavingDonationLocation ? "Saving..." : "Change location"}
             </Button>
           </DialogFooter>
         </DialogContent>
