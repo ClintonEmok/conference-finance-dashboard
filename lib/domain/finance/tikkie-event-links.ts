@@ -1,7 +1,10 @@
 import { createPaymentRequest } from "@/lib/integrations/tikkie/client"
 import { api } from "@/lib/convex/api"
 import { convexMutation } from "@/lib/convex/server"
-import { resolveTikkieLinkPurpose, type TikkieLinkPurpose } from "./tikkie-link-purpose"
+import {
+  resolveTikkieLinkPurpose,
+  type TikkieLinkPurpose,
+} from "./tikkie-link-purpose"
 import { TIKKIE_TEXT_LIMIT } from "./tikkie-links"
 
 function toTikkieDate(value: Date) {
@@ -30,6 +33,7 @@ export type CreateEventTikkieLinkParams = {
   expiryDays?: number
   expiryDate?: string
   purpose?: TikkieLinkPurpose
+  donationLocationLabel?: string
 }
 
 export type CreateEventTikkieLinkResult = {
@@ -69,6 +73,10 @@ export async function createEventTikkieLink(
     expiryDate: expiryDate.getTime(),
     providerPayload: providerResponse,
     purpose,
+    donationLocationLabel:
+      purpose === "donation"
+        ? params.donationLocationLabel?.trim() || undefined
+        : undefined,
   })
 
   return {
